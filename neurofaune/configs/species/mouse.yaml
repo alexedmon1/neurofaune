@@ -32,6 +32,10 @@ bids:
 atlas:
   name: "Antwerp"
   base_path: "/mnt/arborea/atlases/Antwerp"
+  # Skull-derived bregma and the local Antwerp-mm -> skull-mm frame (Perens et al. 2023 micro-CT
+  # sutures, carried into the hub by neurofaune.atlas.antwerp; true mm). Read by
+  # anat_atlas.propagate_skull_frame to give each T2w its own bregma. Rat/SIGMA has none yet.
+  stereotaxic_frame: "${atlas.base_path}/stereotaxic.json"
   study_space:
     base_path: "${atlas.base_path}/scaled10"
     template: "${atlas.study_space.base_path}/template_T2w.nii.gz"
