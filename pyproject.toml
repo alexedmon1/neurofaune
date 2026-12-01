@@ -4,7 +4,7 @@ version = "0.12.0-alpha"
 description = "Rodent-specific MRI preprocessing, analysis, and connectivity package"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = {text = "Apache-2.0"}
 authors = [
     {name = "Neurofaune Contributors"}
 ]
@@ -12,7 +12,7 @@ keywords = ["neuroscience", "neuroimaging", "mri", "rodent", "preprocessing", "r
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
