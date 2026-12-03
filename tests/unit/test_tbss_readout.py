@@ -338,8 +338,18 @@ def test_run_tbss_stats_writes_tests_and_named_clusters(run, tmp_path, monkeypat
     assert len(reports) == 1 and reports[0].ok, reports[0].errors
     analysis = json.loads((out / "analysis.json").read_text())
     assert analysis["analysis_type"] == "tbss" and analysis["inference"]["correction"]["p_kind"] == "fwe"
-    assert {m["kind"] for m in analysis["maps"]} == {"stat", "p_corrected", "p_uncorrected", "mask",
+    assert {m["kind"] for m in analysis["maps"]} == {"stat", "p_corrected", "p_uncorrected", "effect", "mask",
                                                      "background"}
+    # what Lumière's standard brain figures need (specification 0.5, §3.8)
+    assert all(m["stat"] == {"name": "t", "df": 10} for m in analysis["maps"] if m["kind"] == "stat")
+    effects = [m for m in analysis["maps"] if m["kind"] == "effect"]
+    assert [m["path"] for m in effects] == ["randomise_FA/randomise_cohend1.nii.gz",
+                                            "randomise_FA/randomise_cohend2.nii.gz"]
+    assert all(m["effect"] == {"measure": "d"} for m in effects)
+    assert [(c["id"], c.get("opposite")) for c in analysis["contrasts"]] == [("A>B", "B>A"), ("B>A", "A>B")]
+    from lumiere.maps import plan
+    (panel,) = plan(out).panels
+    assert [(r.contrast, r.opposite) for r in panel.rows] == [("A>B", "B>A")]     # one signed row
     assert (out / "mask.nii.gz").exists() and (out / "background.nii.gz").exists()   # complete on its own
     assert {m["space"] for m in analysis["maps"]} == {"TESTATLAS"}     # the atlas the config names
     assert all(m["values"] == "one_minus_p" for m in analysis["maps"] if m["kind"].startswith("p_"))
@@ -478,3 +488,22 @@ def test_another_producer_comes_first_in_generated_by(run, tmp_path):
     names = [g["Name"] for g in prov["generated_by"]]
     assert names[:2] == ["neurovrai", "neurofaune"]
     assert prov["derived_from"] == [upstream]
+
+
+def test_opposite_contrasts_are_declared_only_when_unambiguous():
+    from neurofaune.analysis.stats.readout_results import _contrasts
+
+    def tests(*rows):
+        return pd.DataFrame([{"contrast_name": n, "contrast_vector": v, "tested_direction": n,
+                              "contrast_tests": ""} for n, v in rows])
+
+    record = {"contrasts": [{"name": "up", "test_kind": "two_group", "group_a": "A", "group_b": "B"},
+                            {"name": "down", "test_kind": "two_group", "group_a": "B", "group_b": "A"}]}
+    got = _contrasts(tests(("up", "1 -1"), ("down", "-1 1"), ("age", "0 0 1")), record)
+    assert got[0] == {"id": "up", "label": "up", "kind": "contrast", "group_a": "A", "group_b": "B",
+                      "opposite": "down"}
+    assert got[1]["opposite"] == "up" and "opposite" not in got[2]
+    # a name with other weights in another run, or two negations of one vector: no pair
+    assert all("opposite" not in c for c in _contrasts(tests(("up", "1 -1"), ("up", "1 0 -1"), ("down", "-1 1")), None))
+    assert all("opposite" not in c for c in _contrasts(tests(("up", "1 -1"), ("down", "-1 1"), ("down2", "-1 1")), None)
+               if c["id"] == "up")

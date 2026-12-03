@@ -1083,8 +1083,8 @@ wheels = [
 
 [[package]]
 name = "lumiere"
-version = "0.4.6"
-source = { git = "https://github.com/alexedmon1/lumiere?rev=e73274f847133d08ffd742b32e078ef78bcf6dd7#e73274f847133d08ffd742b32e078ef78bcf6dd7" }
+version = "0.5.0"
+source = { git = "https://github.com/alexedmon1/lumiere?rev=ac063c55415fe275e21cc9dbb3223d54c55f2011#ac063c55415fe275e21cc9dbb3223d54c55f2011" }
 
 [[package]]
 name = "lxml"
@@ -1542,8 +1542,8 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.0" },
     { name = "dipy", specifier = ">=1.11.0" },
     { name = "dmri-amico", marker = "extra == 'multishell'", specifier = ">=2.0.3" },
-    { name = "lumiere", marker = "extra == 'dev'", git = "https://github.com/alexedmon1/lumiere?rev=e73274f847133d08ffd742b32e078ef78bcf6dd7" },
-    { name = "lumiere", marker = "extra == 'results'", git = "https://github.com/alexedmon1/lumiere?rev=e73274f847133d08ffd742b32e078ef78bcf6dd7" },
+    { name = "lumiere", marker = "extra == 'dev'", git = "https://github.com/alexedmon1/lumiere?rev=ac063c55415fe275e21cc9dbb3223d54c55f2011" },
+    { name = "lumiere", marker = "extra == 'results'", git = "https://github.com/alexedmon1/lumiere?rev=ac063c55415fe275e21cc9dbb3223d54c55f2011" },
     { name = "matplotlib", specifier = ">=3.5.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0" },
     { name = "natsort", specifier = ">=8.0.0" },

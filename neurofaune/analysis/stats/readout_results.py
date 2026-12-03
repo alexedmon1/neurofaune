@@ -202,6 +202,37 @@ def _same_grid(a: Path, b: Path) -> bool:
     return ia.shape[:3] == ib.shape[:3] and np.allclose(ia.affine, ib.affine, atol=1e-3)
 
 
+def _contrasts(tests: pd.DataFrame, design_record: Mapping[str, Any] | None) -> list[dict]:
+    """The analysis's declared contrasts (specification §3.6), one per contrast name, with the
+    group names and kind the design record gives. Two contrasts whose weights are each other's
+    negation (randomise's A > B and B > A) name each other as ``opposite`` (§3.8), so readers
+    draw them as one signed row -- unless a name carries different weights in different runs, or
+    a vector has more than one negation among the names."""
+    record = {str(c.get("name")): c for c in (design_record or {}).get("contrasts") or []}
+    vectors: dict[str, set[tuple[float, ...]]] = {}
+    for _, r in tests.iterrows():
+        vec = tuple(float(v) for v in str(r.get("contrast_vector", "")).split())
+        vectors.setdefault(str(r.contrast_name), set()).add(vec)
+    single = {n: next(iter(v)) for n, v in vectors.items() if len(v) == 1 and next(iter(v))}
+    out = []
+    for _, r in tests.drop_duplicates("contrast_name").iterrows():
+        name = str(r.contrast_name)
+        said = r.get("contrast_tests")
+        label = said if isinstance(said, str) and said else r.get("tested_direction")
+        entry: dict[str, Any] = {"id": name, **({"label": str(label)} if isinstance(label, str) and label else {})}
+        rec = record.get(name) or {}
+        if rec.get("test_kind"):
+            entry["kind"] = "regression" if rec["test_kind"] == "regression" else "contrast"
+        entry.update({k: str(rec[k]) for k in ("group_a", "group_b") if rec.get(k)})
+        if name in single:
+            neg = tuple(-v + 0.0 for v in single[name])
+            partners = [n for n, v in single.items() if n != name and v == neg]
+            if len(partners) == 1:
+                entry["opposite"] = partners[0]
+        out.append(entry)
+    return out
+
+
 def now() -> str:
     """The current UTC time as the results specification writes it (lumiere.write.now)."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -337,16 +368,28 @@ def write_readout_results(
     keys = ["contrast", measure_column] + ([facet_column] if facet_column else [])
     for _, r in tests.drop_duplicates(keys).iterrows():
         rd = Path(run_dir_of(r))
+        test = {"measure": str(r[measure_column]), "contrast": str(r.contrast_name),
+                **({"facet": str(r[facet_column])} if facet_column else {})}
+        found = {}
         for kind, key, what in (("stat", "tstat", "t statistic"),
                                 ("p_corrected", "corrp", "1 - FWE-corrected p (randomise's convention)"),
                                 ("p_uncorrected", "p", "1 - uncorrected p (randomise's convention)")):
             f = _map(rd, prefix, key, int(r.contrast))
             if f is not None:
+                found[kind] = f
                 maps.append({"path": f.relative_to(output_dir).as_posix(), "kind": kind, "space": space,
-                             "measure": str(r[measure_column]), "contrast": str(r.contrast_name),
-                             **({"facet": str(r[facet_column])} if facet_column else {}),
-                             "description": f"{what}, {r.contrast_name} on {r[measure_column]}",
-                             **({"values": "one_minus_p"} if kind != "stat" else {})})
+                             **test, "description": f"{what}, {r.contrast_name} on {r[measure_column]}",
+                             **({"values": "one_minus_p"} if kind != "stat" else {}),
+                             **({"stat": {"name": "t", "df": int(r.df)}} if kind == "stat" else {})})
+        # the voxelwise d beside the t map (effect_size.generate_effect_size_maps), listed only
+        # with its test's corrected p: an effect map is never drawn alone (specification §3.8)
+        d_map = found["stat"].with_name(found["stat"].name.replace("_tstat", "_cohend")) \
+            if "stat" in found else None
+        if d_map is not None and d_map.exists() and "p_corrected" in found:
+            maps.append({"path": d_map.relative_to(output_dir).as_posix(), "kind": "effect", "space": space,
+                         **test, "effect": {"measure": "d"},
+                         "description": f"voxelwise Cohen's d (t scaled by the contrast's design factor), "
+                                        f"{r.contrast_name} on {r[measure_column]}"})
     import shutil
     if background is not None and mask is not None and Path(background).exists() \
             and Path(mask).exists() and not _same_grid(Path(background), Path(mask)):
@@ -404,6 +447,7 @@ def write_readout_results(
              "description": "clusters with extent, peak, named regions and the (selected) cluster effect"},
         ],
         "maps": maps,
+        "contrasts": _contrasts(tests, design_record),
         **({"modality": modality} if modality else {}),
         **({"caveats": caveats} if caveats else {}),
         **({"decision": dict(decision)} if decision else {}),

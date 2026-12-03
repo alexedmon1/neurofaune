@@ -66,9 +66,9 @@ dependencies = [
 # Lumière (github.com/alexedmon1/lumiere, neurobox-dev until 2026-11-10), which also builds galleries.
 # Pinned here, in the extra itself, so a study that installs neurofaune[results] gets this commit:
 # [tool.uv.sources] is read only inside neurofaune (2026-11-10, found by the cuprizone session).
-results = ["lumiere @ git+https://github.com/alexedmon1/lumiere@e73274f847133d08ffd742b32e078ef78bcf6dd7"]
+results = ["lumiere @ git+https://github.com/alexedmon1/lumiere@ac063c55415fe275e21cc9dbb3223d54c55f2011"]
 dev = [
-    "lumiere @ git+https://github.com/alexedmon1/lumiere@e73274f847133d08ffd742b32e078ef78bcf6dd7",  # tests cover both the results files and their absence
+    "lumiere @ git+https://github.com/alexedmon1/lumiere@ac063c55415fe275e21cc9dbb3223d54c55f2011",  # tests cover both the results files and their absence
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "black>=23.0",
