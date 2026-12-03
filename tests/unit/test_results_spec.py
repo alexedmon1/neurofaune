@@ -10,6 +10,7 @@ import pytest
 
 def test_one_sample_readout_is_fully_described(tmp_path):
     """Every column read_randomise writes for a one-sample design has a dictionary entry."""
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.stats import readout as ro
     from neurofaune.analysis.stats.readout_results import write_readout_results
 

@@ -15,7 +15,6 @@ from neurofaune.analysis.decoding import (
 )
 from neurofaune.analysis.decoding.harness import _animal_shuffles
 from neurofaune.analysis.decoding.results import modality_of
-from neurofaune.results import check
 from neurofaune.study_design import StudyDesign
 
 SESSIONS = pd.DataFrame({
@@ -326,6 +325,7 @@ def _config(tmp_path, **decoding):
 
 
 def test_run_decoding_writes_a_conforming_folder(tmp_path):
+    check = pytest.importorskip("lumiere").check
     result = run_decoding(_config(tmp_path, name="demo"), tmp_path / "out", design=_design())
 
     assert result["status"] == "completed"

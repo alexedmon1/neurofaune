@@ -1,7 +1,10 @@
 """`neurofaune gallery build`: a study's Lumière gallery from its gallery.yaml."""
+import pytest
 from click.testing import CliRunner
 
 from neurofaune.preprocess.cli import main
+
+pytest.importorskip("lumiere")  # optional; every test here needs it
 
 
 def test_gallery_build_writes_the_study_gallery(tmp_path):
