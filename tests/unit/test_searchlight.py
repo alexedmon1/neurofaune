@@ -322,6 +322,7 @@ def _assert_conforms(folder):
 
 
 def test_searchlight_finds_the_changed_region_and_writes_a_conforming_folder(tmp_path):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     config, design = _study(tmp_path)
     result = run_searchlight(config, tmp_path / "out", design=design)
 
@@ -399,6 +400,7 @@ def test_an_unknown_structure_names_the_ones_there_are(tmp_path):
 
 
 def test_whole_brain_decodes_and_writes_weight_maps(tmp_path):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     config, design = _study(tmp_path)
     config["searchlight"]["pca_components"] = 5
     result = run_whole_brain(config, tmp_path / "out", design=design)

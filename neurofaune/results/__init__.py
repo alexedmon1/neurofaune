@@ -27,6 +27,10 @@ except ImportError:
     AVAILABLE = False
 
     def __getattr__(name):
+        # Dunder lookups (inspect, doctest, the capability catalog) get the usual
+        # AttributeError; anything else is a use of the specification, and says how to install it.
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
         raise ImportError(f"neurofaune.results.{name}: {INSTALL_HINT}")
 else:
     AVAILABLE = True

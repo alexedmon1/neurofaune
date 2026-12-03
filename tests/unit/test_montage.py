@@ -3,7 +3,10 @@ import json
 
 import nibabel as nib
 import numpy as np
+import pytest
 from click.testing import CliRunner
+
+pytest.importorskip("lumiere")  # optional; every test here needs it
 
 
 def _readout(tmp_path, with_mask=True):

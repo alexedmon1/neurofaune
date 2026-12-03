@@ -26,6 +26,7 @@ def test_reference_values(se, df, expected):
 
 
 def test_power_and_alpha_are_the_decided_ones():
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     assert (power.POWER, power.ALPHA) == (0.80, 0.05)
     assert power.MAP_NOTE.startswith(power.NOT_COMPUTED) and power.CLUSTER_NOTE.startswith(power.NOT_COMPUTED)
     from neurofaune.results.spec import NOT_COMPUTED

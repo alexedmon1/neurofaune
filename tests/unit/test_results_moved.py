@@ -1,11 +1,16 @@
-"""neurofaune.results re-exports Lumière (lumiere, neurobox-dev until 2026-11-10), where the specification moved on 2026-11-03."""
+"""neurofaune.results re-exports Lumière (lumiere, neurobox-dev until 2026-11-10), where the specification moved on 2026-11-03.
+
+Lumière is optional, and the dev environment does not install it (2026-12-02): the tests of
+the re-export skip without it; the tests of its absence run either way.
+"""
 import subprocess
 import sys
 
-import lumiere
+import pytest
 
 
 def test_every_submodule_is_the_lumiere_module_itself():
+    lumiere = pytest.importorskip("lumiere")
     import neurofaune.results as nr
     from neurofaune.results import _schema, check, gallery, spec, write
 
@@ -18,6 +23,7 @@ def test_every_submodule_is_the_lumiere_module_itself():
 
 
 def test_old_import_paths_keep_working():
+    pytest.importorskip("lumiere")
     from neurofaune.results.check import check_analysis
     from neurofaune.results.spec import analysis_id, run_folder
     from neurofaune.results.write import now
@@ -28,6 +34,7 @@ def test_old_import_paths_keep_working():
 
 
 def test_the_old_checker_command_still_runs(tmp_path):
+    pytest.importorskip("lumiere")
     out = subprocess.run([sys.executable, "-m", "neurofaune.results", "check", str(tmp_path)],
                          capture_output=True, text=True)
     assert out.returncode == 1  # an empty folder holds nothing to check, which is not a pass

@@ -97,6 +97,7 @@ def _fake_randomise(maps, calls):
 
 
 def test_every_test_is_read_out_with_effect_and_named_clusters(study, monkeypatch):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     calls = []
     monkeypatch.setattr(ra, "run_randomise", _fake_randomise(study["maps"], calls))
     an = ra.VBMAnalysis(analysis_dir=study["ad"])

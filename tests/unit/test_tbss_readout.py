@@ -297,6 +297,7 @@ def test_report_says_when_clusters_are_truncated(run):
 
 # ------------------------------------------------------------ run_tbss_stats ---
 def test_run_tbss_stats_writes_tests_and_named_clusters(run, tmp_path, monkeypatch):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.tbss import run_tbss_stats as rts
 
     tbss = tmp_path / "tbss"
@@ -369,6 +370,7 @@ def test_the_background_is_the_configured_atlas_template_on_the_maps_grid(tmp_pa
 
 
 def test_a_template_on_another_grid_is_not_listed(run, tmp_path):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.stats.readout_results import write_readout_results
 
     out = tmp_path / "an"
@@ -391,6 +393,7 @@ def test_a_template_on_another_grid_is_not_listed(run, tmp_path):
 
 def test_a_battery_of_runs_adopts_a_folder_in_place(run, tmp_path):
     """Several runs per measure (one per facet), named tables beside other tables."""
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.stats.readout_results import write_readout_results
     from neurofaune.results import check
 
@@ -441,6 +444,7 @@ def test_test_rows_carry_the_mde_and_cluster_rows_say_why_not(run):
 
 
 def test_the_written_folder_records_power_alpha_and_the_maps_note(run, tmp_path):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.stats import power
     from neurofaune.analysis.stats.readout_results import write_readout_results
 
@@ -468,6 +472,7 @@ def test_the_written_folder_records_power_alpha_and_the_maps_note(run, tmp_path)
 
 def test_another_producer_comes_first_in_generated_by(run, tmp_path):
     """neurovrai reads its randomise runs with this module: it is the producer, neurofaune follows."""
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
     from neurofaune.analysis.stats.readout_results import write_readout_results
 
     out = tmp_path / "an"
