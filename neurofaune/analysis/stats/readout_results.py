@@ -202,12 +202,18 @@ def _same_grid(a: Path, b: Path) -> bool:
     return ia.shape[:3] == ib.shape[:3] and np.allclose(ia.affine, ib.affine, atol=1e-3)
 
 
-def _contrasts(tests: pd.DataFrame, design_record: Mapping[str, Any] | None) -> list[dict]:
+def _contrasts(tests: pd.DataFrame, design_record: Mapping[str, Any] | None,
+               labels: Mapping[str, str] | None = None) -> list[dict]:
     """The analysis's declared contrasts (specification §3.6), one per contrast name, with the
     group names and kind the design record gives. Two contrasts whose weights are each other's
     negation (randomise's A > B and B > A) name each other as ``opposite`` (§3.8), so readers
     draw them as one signed row -- unless a name carries different weights in different runs, or
-    a vector has more than one negation among the names."""
+    a vector has more than one negation among the names.
+
+    A contrast's label is ``labels[name]`` when given; otherwise the words its tests say
+    (``contrast_tests``, else ``tested_direction``) when every run says the same. Where the runs
+    word it differently (each names its own measure or interval), no label is written, so a
+    reader shows the name rather than one run's words under every run."""
     record = {str(c.get("name")): c for c in (design_record or {}).get("contrasts") or []}
     vectors: dict[str, set[tuple[float, ...]]] = {}
     for _, r in tests.iterrows():
@@ -217,8 +223,7 @@ def _contrasts(tests: pd.DataFrame, design_record: Mapping[str, Any] | None) -> 
     out = []
     for _, r in tests.drop_duplicates("contrast_name").iterrows():
         name = str(r.contrast_name)
-        said = r.get("contrast_tests")
-        label = said if isinstance(said, str) and said else r.get("tested_direction")
+        label = (labels or {}).get(name) or _one_wording(tests[tests.contrast_name.astype(str) == name])
         entry: dict[str, Any] = {"id": name, **({"label": str(label)} if isinstance(label, str) and label else {})}
         rec = record.get(name) or {}
         if rec.get("test_kind"):
@@ -231,6 +236,16 @@ def _contrasts(tests: pd.DataFrame, design_record: Mapping[str, Any] | None) -> 
                 entry["opposite"] = partners[0]
         out.append(entry)
     return out
+
+
+def _one_wording(rows: pd.DataFrame) -> str | None:
+    """What a contrast's rows say it tests, when they all say the same; else None."""
+    for column in ("contrast_tests", "tested_direction"):
+        if column in rows:
+            said = {str(v) for v in rows[column] if isinstance(v, str) and v}
+            if said:
+                return next(iter(said)) if len(said) == 1 else None
+    return None
 
 
 def now() -> str:
@@ -272,6 +287,7 @@ def write_readout_results(
     modality: str | None = None,
     extra_columns: Mapping[str, Mapping[str, Any]] | None = None,
     design_record: Mapping[str, Any] | None = None,
+    contrast_labels: Mapping[str, str] | None = None,
     started: str | None = None,
     inputs: Sequence[Mapping[str, Any]] = (),
     settings: Mapping[str, Any] | None = None,
@@ -324,6 +340,8 @@ def write_readout_results(
             "3-D TFCE", or "voxel-wise maximum t".
         extra_columns: dictionary entries for other constant `labels` columns.
         design_record: the run's design.json content, when it has one.
+        contrast_labels: {contrast name: label} for analysis.json's contrasts, worded for every
+            run. Without one, a contrast whose runs word it differently gets no label.
         mask, background: the analysis mask, and the intensity template of the atlas the
             maps are in (``neurofaune.atlas.study_space.study_space_template``), copied into
             the folder as mask.nii.gz / background.nii.gz so the folder is complete on its
@@ -447,7 +465,7 @@ def write_readout_results(
              "description": "clusters with extent, peak, named regions and the (selected) cluster effect"},
         ],
         "maps": maps,
-        "contrasts": _contrasts(tests, design_record),
+        "contrasts": _contrasts(tests, design_record, contrast_labels),
         **({"modality": modality} if modality else {}),
         **({"caveats": caveats} if caveats else {}),
         **({"decision": dict(decision)} if decision else {}),

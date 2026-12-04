@@ -512,3 +512,21 @@ def test_opposite_contrasts_are_declared_only_when_unambiguous():
     assert all("opposite" not in c for c in _contrasts(tests(("up", "1 -1"), ("up", "1 0 -1"), ("down", "-1 1")), None))
     assert all("opposite" not in c for c in _contrasts(tests(("up", "1 -1"), ("down", "-1 1"), ("down2", "-1 1")), None)
                if c["id"] == "up")
+
+
+def test_a_contrast_worded_differently_by_run_gets_no_one_runs_label():
+    from neurofaune.analysis.stats.readout_results import _contrasts
+
+    def row(name, said, direction="mean > 0"):
+        return {"contrast_name": name, "contrast_vector": "1", "tested_direction": direction,
+                "contrast_tests": said}
+
+    tests = pd.DataFrame([row("up", "FA rises from p60 to p90"), row("up", "MD rises from p60 to p90"),
+                          row("same", "A > B"), row("same", "A > B"),
+                          row("bare", "", "mean > 0"), row("bare", "", "mean > 0"),
+                          row("w", "", "+1*a -0.5*b"), row("w", "", "+1*a -0.33*b")])
+    got = {c["id"]: c.get("label") for c in _contrasts(tests, None)}
+    assert got == {"up": None, "same": "A > B", "bare": "mean > 0", "w": None}
+    # the caller's words win, for the contrasts it names
+    got = {c["id"]: c.get("label") for c in _contrasts(tests, None, {"up": "rises", "same": "a over b"})}
+    assert got == {"up": "rises", "same": "a over b", "bare": "mean > 0", "w": None}
