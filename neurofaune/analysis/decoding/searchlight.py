@@ -674,6 +674,13 @@ def _axes(config: dict) -> str | None:
     return study_space_axes(config)
 
 
+def _template(config: dict) -> Path | None:
+    """The study-space intensity template the maps are drawn on, if the config names one."""
+    from neurofaune.atlas.study_space import study_space_template
+
+    return study_space_template(config)
+
+
 def _modality(files: Mapping[str, Mapping[str, MapFile]], maps: Sequence[str]
               ) -> tuple[str, list[str]]:
     found = sorted({e.modality for entries in files.values() for name, e in entries.items()
@@ -727,7 +734,7 @@ def run_searchlight(config: dict, output_dir: Path, design: StudyDesign | None =
     folder = write_searchlight_results(
         Path(output_dir), get_config_value(config, "searchlight.name", default="searchlight"),
         rows, atlas, settings, kind, modality, modalities, design, axes=_axes(config),
-        started=started)
+        started=started, background=_template(config))
     return {"status": "completed", "folder": folder, "skipped": skipped,
             "summary": pd.read_csv(folder / "tests.csv")}
 
@@ -769,7 +776,7 @@ def run_whole_brain(config: dict, output_dir: Path, design: StudyDesign | None =
     folder = write_whole_brain_results(
         Path(output_dir), get_config_value(config, "searchlight.name", default="searchlight"),
         rows, atlas, settings, kind, target, modality, modalities, design, axes=_axes(config),
-        started=started)
+        started=started, background=_template(config))
     return {"status": "completed", "folder": folder, "skipped": skipped,
             "summary": pd.read_csv(folder / "tests.csv")}
 

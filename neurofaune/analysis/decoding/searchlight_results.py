@@ -2,11 +2,16 @@
 
 The tables and maps are written either way. Their column dictionaries, ``analysis.json``
 and ``provenance.json`` need the optional results package, as for every other analysis.
+Each folder also holds its search volume (``mask.nii.gz``) and, when it is on the maps'
+grid, the study template (``background.nii.gz``), as TBSS / VBM folders do; a searchlight
+folder then gets its montages drawn (``analysis.stats.montage``). Whole-brain folders have
+weight maps but no significance maps, so there is nothing for a montage to draw.
 """
 from __future__ import annotations
 
 import logging
 import re
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -149,9 +154,41 @@ def _design_block(design, n: int) -> dict:
     return {"n": int(n), "groups": {str(k): int(v) for k, v in groups.items()}}
 
 
+def _context_maps(folder: Path, atlas, settings, background: Path | None,
+                  axes: str | None) -> list[dict]:
+    """The search volume as ``mask.nii.gz`` and the study template as ``background.nii.gz``,
+    so the folder is complete on its own and its maps can be drawn on the brain.
+
+    A template on another grid than the atlas is left out, with a warning: readers draw the
+    maps on it voxel for voxel."""
+    nib.save(nib.Nifti1Image(atlas.search_mask(settings.mask).astype(np.uint8),
+                             atlas.image.affine), str(folder / "mask.nii.gz"))
+    entries = [{"path": "mask.nii.gz", "kind": "mask", "space": settings.space,
+                "description": f"the search volume ({settings.mask}); spheres were centred on "
+                               "its voxels where every map had data in every animal"}]
+    if background is not None and Path(background).is_file():
+        template = nib.load(str(background))
+        if template.shape[:3] == atlas.labels.shape[:3] and np.allclose(
+                template.affine, atlas.image.affine, atol=1e-3):
+            shutil.copyfile(background, folder / "background.nii.gz")
+            entries.append({"path": "background.nii.gz", "kind": "background",
+                            "space": settings.space,
+                            "description": f"intensity template of the {settings.space} "
+                                           "atlas, on the maps' grid"})
+        else:
+            logger.warning("results spec: %s is not on the grid of the parcellation; no "
+                           "background listed", background)
+    if axes:
+        for entry in entries:
+            entry["axes"] = axes
+    return entries
+
+
 def _finish(folder: Path, tables: dict[str, tuple[pd.DataFrame, dict]], analysis: dict,
-            started: str | None) -> None:
-    """Write the tables; with the results package, their dictionaries and the JSON too."""
+            started: str | None):
+    """Write the tables; with the results package, their dictionaries and the JSON too.
+
+    Returns the conformance report, or None without the results package."""
     from neurofaune import results
 
     for name, (table, _) in tables.items():
@@ -159,7 +196,7 @@ def _finish(folder: Path, tables: dict[str, tuple[pd.DataFrame, dict]], analysis
     if not results.AVAILABLE:
         logger.warning("Wrote %s; not its column dictionaries, analysis.json or "
                        "provenance.json: %s", folder, results.INSTALL_HINT)
-        return
+        return None
     from neurofaune.provenance import generated_by
     from neurofaune.results import provenance as provenance_record
     from neurofaune.results import write_analysis, write_columns
@@ -175,13 +212,18 @@ def _finish(folder: Path, tables: dict[str, tuple[pd.DataFrame, dict]], analysis
         logger.error("results spec: %s", e)
     for w in report.warnings:
         logger.warning("results spec: %s", w)
+    return report
 
 
 def write_searchlight_results(root: Path, name: str, rows: list[dict], atlas, settings,
                               design_kind: str, modality: str, modalities: Sequence[str],
                               design, *, axes: str | None = None, run_id: str | None = None,
-                              started: str | None = None) -> Path:
-    """``<root>/<modality>/decoding/searchlight/<name>/<run>/``; returns the folder."""
+                              started: str | None = None, background: Path | None = None) -> Path:
+    """``<root>/<modality>/decoding/searchlight/<name>/<run>/``; returns the folder.
+
+    ``background`` is the study template the maps are on
+    (``neurofaune.atlas.study_space.study_space_template``), listed and drawn under the
+    montages when it is on the atlas's grid."""
     identifier = analysis_id(modality, "decoding", "searchlight", name)
     folder = _run_folder(root, identifier, run_id or _default_run_id())
     folder.mkdir(parents=True, exist_ok=False)
@@ -244,6 +286,7 @@ def write_searchlight_results(root: Path, name: str, rows: list[dict], atlas, se
                          **({"values": "p"} if kind == "p_corrected" else {}),
                          **({"axes": axes} if axes else {})})
 
+    maps += _context_maps(folder, atlas, settings, background, axes)
     tests_df = pd.DataFrame(tests)
     clusters_df = pd.DataFrame(clusters, columns=None if clusters else
                                ["contrast", "measure", "cluster", "n_voxels", "mm3", "peak_score",
@@ -291,20 +334,27 @@ def write_searchlight_results(root: Path, name: str, rows: list[dict], atlas, se
             "their test animals were given that class (degenerate_fits)."
         ],
     }
-    _finish(folder, {"tests.csv": (tests_df, SEARCHLIGHT_TESTS),
+    report = _finish(folder, {"tests.csv": (tests_df, SEARCHLIGHT_TESTS),
                      "clusters.csv": (clusters_df, {
                          **SEARCHLIGHT_CLUSTERS,
                          "peak_xyz_mm": {**SEARCHLIGHT_CLUSTERS["peak_xyz_mm"],
                                          "Space": settings.space}}),
                      "regions.csv": (regions_df, SEARCHLIGHT_REGIONS)}, analysis, started)
+    if report is not None and report.ok:
+        from neurofaune.analysis.stats.readout_results import _with_montages
+
+        _with_montages(folder, settings.fwe_alpha, report)
     return folder
 
 
 def write_whole_brain_results(root: Path, name: str, rows: list[dict], atlas, settings,
                               design_kind: str, target: str, modality: str,
                               modalities: Sequence[str], design, *, axes: str | None = None,
-                              run_id: str | None = None, started: str | None = None) -> Path:
-    """``<root>/<modality>/decoding/wholebrain/<name>/<run>/``; returns the folder."""
+                              run_id: str | None = None, started: str | None = None,
+                              background: Path | None = None) -> Path:
+    """``<root>/<modality>/decoding/wholebrain/<name>/<run>/``; returns the folder.
+
+    ``background`` as for :func:`write_searchlight_results`."""
     identifier = analysis_id(modality, "decoding", "wholebrain", name)
     folder = _run_folder(root, identifier, run_id or _default_run_id())
     folder.mkdir(parents=True, exist_ok=False)
@@ -334,6 +384,7 @@ def write_whole_brain_results(root: Path, name: str, rows: list[dict], atlas, se
                                         f"{map_name} (z-scored), for display only: not a "
                                         f"significance map; {data.name}",
                          **({"axes": axes} if axes else {})})
+    maps += _context_maps(folder, atlas, settings, background, axes)
     tests_df = pd.DataFrame(tests)
     analysis = {
         "id": identifier, "run": {"id": folder.name},

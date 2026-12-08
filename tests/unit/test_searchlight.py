@@ -339,6 +339,50 @@ def test_searchlight_finds_the_changed_region_and_writes_a_conforming_folder(tmp
     assert (folder / "change_FA_score.nii.gz").exists() and (folder / "change_FA_pfwe.nii.gz").exists()
 
 
+def _with_template(config, tmp_path, shape=SHAPE):
+    template = tmp_path / "atlas" / "toy_template.nii.gz"
+    data = np.random.default_rng(1).uniform(100, 200, shape).astype(np.float32)
+    nib.save(nib.Nifti1Image(data, np.diag([1.5, 1.5, 1.5, 1.0])), str(template))
+    config["atlas"] = {"study_space": {"template": str(template)}}
+    return template
+
+
+def _maps_of(folder):
+    import json
+
+    return {m["kind"]: m for m in json.loads((folder / "analysis.json").read_text())["maps"]
+            if m["kind"] in ("mask", "background")}, \
+        json.loads((folder / "analysis.json").read_text()).get("figures") or []
+
+
+def test_a_searchlight_folder_lists_its_mask_and_template_and_draws_a_montage(tmp_path):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
+    config, design = _study(tmp_path)
+    _with_template(config, tmp_path)
+    folder = run_searchlight(config, tmp_path / "out", design=design)["folder"]
+
+    _assert_conforms(folder)
+    context, figures = _maps_of(folder)
+    assert set(context) == {"mask", "background"}
+    mask = nib.load(str(folder / "mask.nii.gz")).get_fdata()
+    assert mask.sum() == 64  # the search volume: every labelled voxel of the toy atlas
+    montages = [f for f in figures if f["path"].startswith("figures/montage__")]
+    assert len(montages) == 1 and (folder / montages[0]["path"]).exists()
+    assert montages[0]["measure"] == "FA"
+
+
+def test_a_template_on_another_grid_is_left_out(tmp_path, caplog):
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
+    config, design = _study(tmp_path)
+    config["searchlight"]["permutations"] = 0
+    _with_template(config, tmp_path, shape=(7, 6, 6))
+    folder = run_searchlight(config, tmp_path / "out", design=design)["folder"]
+
+    context, _ = _maps_of(folder)
+    assert set(context) == {"mask"} and not (folder / "background.nii.gz").exists()
+    assert "not on the grid" in caplog.text
+
+
 def test_ids_that_alternate_by_group_do_not_make_one_class_folds(tmp_path):
     """GroupKFold dealt alternating ids into folds of one class each, and a labelling 60%
     wrong then scored 1.0 under the null; stratified folds give each fold both classes."""
@@ -412,6 +456,20 @@ def test_whole_brain_decodes_and_writes_weight_maps(tmp_path):
     assert test["stat"] > 0.8 and test["p_value"] < 0.05
     weights = nib.load(str(folder / "change_FA_weights-FA.nii.gz")).get_fdata()
     assert np.abs(weights[1:3]).mean() > np.abs(weights[3:5]).mean()
+
+
+def test_a_whole_brain_folder_lists_its_mask_and_template_but_draws_no_montage(tmp_path):
+    """Weight maps are not significance maps: there is nothing for a montage to colour."""
+    pytest.importorskip("lumiere")  # optional: writes or checks a results folder
+    config, design = _study(tmp_path)
+    config["searchlight"]["pca_components"] = 5
+    config["searchlight"]["permutations"] = 0
+    _with_template(config, tmp_path)
+    folder = run_whole_brain(config, tmp_path / "out", design=design)["folder"]
+
+    _assert_conforms(folder)
+    context, figures = _maps_of(folder)
+    assert set(context) == {"mask", "background"} and not figures
 
 
 def test_coverage_report_names_the_limiting_map(tmp_path):
