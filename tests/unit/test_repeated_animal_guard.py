@@ -1,9 +1,10 @@
-"""Pooled analyses refuse repeated animals; dropped sessions reach the outputs.
+"""Analyses that permute rows refuse repeated animals; dropped sessions reach the outputs.
 
-LeaveOneOut keeps an animal's other sessions in training when one is tested, and
-PERMANOVA/MCCA permute rows as though each were its own animal. Pooling across
-sessions of the same animals therefore overstates the result. The loader's
-zero-ROI session filter used to be visible only in the log.
+PERMANOVA, MANOVA and MCCA permute rows as though each were its own animal, so pooling
+sessions of the same animals overstates their result and they refuse it. The SVM and the
+regressors run on the decoding harness, which keeps an animal's rows together, so they
+take pooled tables (tests/unit/test_network_models.py). The loader's zero-ROI session
+filter used to be visible only in the log.
 """
 import json
 from pathlib import Path
@@ -61,10 +62,15 @@ def repeated_csv(tmp_path):
 PREPARERS = [prepare_classification_data, prepare_regression_data]
 
 
-@pytest.mark.parametrize("prepare", PREPARERS)
-def test_pooling_repeated_animals_is_refused(repeated_csv, prepare):
+def test_pooling_repeated_animals_is_refused_for_the_omnibus_tests(repeated_csv):
     with pytest.raises(RepeatedAnimalError, match=r"24 of 24 animals.*sub-00"):
-        prepare(repeated_csv)
+        prepare_classification_data(repeated_csv)
+
+
+def test_regression_data_keeps_repeated_animals(repeated_csv):
+    """The regressors keep an animal's rows together, so the loader no longer refuses."""
+    data = prepare_regression_data(repeated_csv)
+    assert data["X"].shape[0] == 48 and data["X_raw"].shape == data["X"].shape
 
 
 @pytest.mark.parametrize("prepare", PREPARERS)
@@ -132,17 +138,28 @@ def repeated_roi_dir(tmp_path):
     return tmp_path / "roi"
 
 
-@pytest.mark.parametrize("make", [_classification, _regression, _mcca])
-def test_refused_run_says_so_and_writes_nothing(repeated_roi_dir, tmp_path, make):
+def test_refused_mcca_run_says_so_and_writes_nothing(repeated_roi_dir, tmp_path):
     out = tmp_path / "out"
-    summary = make(repeated_roi_dir, out).run(cohort=None, feature_set="bilateral")
+    summary = _mcca(repeated_roi_dir, out).run(cohort=None, feature_set="bilateral")
 
     assert summary["status"] == "refused"
     assert "more than one row" in summary["reason"]
     assert not any(p.is_file() for p in out.rglob("*"))
 
 
-@pytest.mark.parametrize("make", [_classification, _regression, _mcca])
+def test_pooled_classification_runs_the_svm_and_refuses_the_omnibus(repeated_roi_dir, tmp_path):
+    summary = _classification(repeated_roi_dir, tmp_path / "out").run(
+        cohort=None, feature_set="bilateral", n_permutations=2)
+
+    assert summary["status"] == "completed"
+    assert summary["permanova"]["status"] == "refused"
+    assert "more than one row" in summary["permanova"]["reason"]
+    assert "manova" not in summary
+    assert summary["n_samples"] == 48 and summary["n_animals"] == 24
+    assert "classification_svm" in summary
+
+
+@pytest.mark.parametrize("make", [_mcca])
 def test_refused_run_keeps_existing_results_under_force(repeated_roi_dir, tmp_path, make):
     analysis = make(repeated_roi_dir, tmp_path / "out")
     analysis.force = True

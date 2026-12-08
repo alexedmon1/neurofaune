@@ -1,24 +1,28 @@
 """
-Cross-validated regression with permutation testing.
+Cross-validated regression with permutation testing, on the decoding harness.
 
-Runs LOOCV with SVR, Ridge, and PLS regressors to test whether joint ROI
-patterns predict a continuous or ordinal target variable. When use_pca is
-set, PCA is fit inside each LOOCV fold to avoid data leakage, and model
-weights are mapped back to ROI space for interpretation. PCA transforms
-are pre-computed once (unsupervised) and reused across permutations.
+SVR, Ridge and PLS are each scored by
+:func:`neurofaune.analysis.decoding.harness.evaluate`, under its rules: folds grouped by
+animal (one animal out), the permutation null made by moving the target between animals,
+and imputation, scaling and PCA fitted inside each fold. With ``use_pca`` the components
+kept are those explaining 95% of the variance in each training fold, and model weights
+are mapped back to ROI space from one fit on every row (display only).
+
+Until 2026-12 this module cross-validated by row (LeaveOneOut), permuted rows, and scaled
+and chose the PCA size on every row before cross-validation; scores from that code are not
+comparable with these.
 """
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Optional, Sequence
 
 import numpy as np
+import pandas as pd
 from scipy import stats as sp_stats
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.cross_decomposition import PLSRegression
-from sklearn.decomposition import PCA
 from sklearn.linear_model import Ridge
-from sklearn.model_selection import LeaveOneOut
 from sklearn.svm import SVR
 
 from neurofaune.network.classification.visualization import (
@@ -28,49 +32,29 @@ from neurofaune.network.classification.visualization import (
 
 logger = logging.getLogger(__name__)
 
+#: Share of the variance the in-fold PCA keeps when ``use_pca`` is set.
+PCA_VARIANCE = 0.95
 
-def _loocv_regression(
-    reg,
-    X: np.ndarray,
-    y: np.ndarray,
-    n_pca_components: Optional[int] = None,
-) -> tuple[float, float, float, np.ndarray]:
-    """Run LOOCV for a regressor and return metrics + predictions.
 
-    Parameters
-    ----------
-    reg : sklearn regressor
-        Regressor template (will be cloned per fold).
-    X : ndarray, shape (n_samples, n_features)
-        Feature matrix.
-    y : ndarray, shape (n_samples,)
-        Target values.
-    n_pca_components : int, optional
-        If set, fit PCA inside each fold for dimensionality reduction.
+class FoldPLS(RegressorMixin, BaseEstimator):
+    """PLS regression whose component count is capped by the data it is fitted on.
 
-    Returns
-    -------
-    r_squared : float
-    mae : float
-    spearman_rho : float
-    y_pred : ndarray, shape (n_samples,)
+    The components asked for may exceed what a training fold has (after an in-fold PCA
+    that keeps a share of the variance), which PLSRegression refuses. Predictions are 1-D.
     """
-    loo = LeaveOneOut()
-    y_pred = np.empty_like(y, dtype=float)
 
-    for train_idx, test_idx in loo.split(X):
-        X_train, X_test = X[train_idx], X[test_idx]
-        if n_pca_components is not None:
-            pca = PCA(n_components=n_pca_components)
-            X_train = pca.fit_transform(X_train)
-            X_test = pca.transform(X_test)
-        reg_copy = clone(reg)
-        reg_copy.fit(X_train, y[train_idx])
-        pred = reg_copy.predict(X_test)
-        # PLS returns 2D array
-        y_pred[test_idx] = np.atleast_1d(pred).ravel()[0]
+    def __init__(self, n_components: int = 2):
+        self.n_components = n_components
 
-    return _compute_regression_metrics(y, y_pred)
+    def fit(self, X, y):
+        X = np.asarray(X)
+        k = max(1, min(int(self.n_components), X.shape[1], X.shape[0] - 1))
+        self.model_ = PLSRegression(n_components=k).fit(X, y)
+        self.coef_ = np.ravel(self.model_.coef_)
+        return self
+
+    def predict(self, X):
+        return np.ravel(self.model_.predict(X))
 
 
 def _compute_regression_metrics(
@@ -87,73 +71,17 @@ def _compute_regression_metrics(
     return r_squared, mae, spearman_rho, y_pred
 
 
-def _precompute_pca_folds(
-    X: np.ndarray, n_components: int,
-) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Pre-compute PCA-transformed train/test splits for each LOOCV fold.
+def _extract_roi_weights(pipe, feature_names: Sequence[str]) -> dict:
+    """Map a fitted pipeline's regression weights back to ROI space through its PCA.
 
-    PCA is unsupervised (depends only on X, not y), so transforms are
-    invariant across label permutations and can be computed once.
+    Weights are in the scaled-feature space. Returns roi_weights and the top 20 features.
     """
-    loo = LeaveOneOut()
-    folds = []
-    for train_idx, test_idx in loo.split(X):
-        pca = PCA(n_components=n_components)
-        X_train_pca = pca.fit_transform(X[train_idx])
-        X_test_pca = pca.transform(X[test_idx])
-        folds.append((X_train_pca, X_test_pca, train_idx, test_idx))
-    return folds
-
-
-def _loocv_regression_precomputed(
-    reg,
-    y: np.ndarray,
-    pca_folds: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
-) -> tuple[float, float, float, np.ndarray]:
-    """Run LOOCV using pre-computed PCA folds. Only re-fits the regressor."""
-    y_pred = np.empty_like(y, dtype=float)
-    for X_train_pca, X_test_pca, train_idx, test_idx in pca_folds:
-        reg_copy = clone(reg)
-        reg_copy.fit(X_train_pca, y[train_idx])
-        pred = reg_copy.predict(X_test_pca)
-        y_pred[test_idx] = np.atleast_1d(pred).ravel()[0]
-
-    return _compute_regression_metrics(y, y_pred)
-
-
-def _determine_n_pca(X: np.ndarray, variance_threshold: float = 0.95) -> int:
-    """Fit PCA on X and return n_components for the given variance threshold."""
-    pca_full = PCA().fit(X)
-    cumvar = np.cumsum(pca_full.explained_variance_ratio_)
-    return int(np.searchsorted(cumvar, variance_threshold) + 1)
-
-
-def _extract_roi_weights(
-    reg,
-    pca: PCA,
-    reg_name: str,
-    feature_names: Sequence[str],
-) -> dict:
-    """Map regressor weights back to ROI space through PCA components.
-
-    Returns dict with roi_weights (1D array) and top_features (list of tuples).
-    """
-    if reg_name == "pls":
-        # PLS: coef_ is (n_features_pca, 1)
-        coef = reg.coef_.ravel()
-    elif reg_name == "svr":
-        # SVR: coef_ is (1, n_features_pca)
-        coef = reg.coef_.ravel()
-    else:
-        # Ridge: coef_ is (n_features_pca,)
-        coef = reg.coef_.ravel()
-
-    roi_weights = (coef @ pca.components_).ravel()
-
-    # Top features by absolute weight
+    coef = np.ravel(pipe.steps[-1][1].coef_)
+    if "pca" in pipe.named_steps:
+        coef = coef @ pipe.named_steps["pca"].components_
+    roi_weights = np.ravel(coef)
     order = np.argsort(np.abs(roi_weights))[::-1]
     top_features = [(feature_names[i], float(roi_weights[i])) for i in order[:20]]
-
     return {"roi_weights": roi_weights, "top_features": top_features}
 
 
@@ -162,142 +90,114 @@ def run_regression(
     y: np.ndarray,
     label_names: Sequence[str],
     feature_names: Sequence[str],
+    *,
+    groups: Sequence[str],
     n_permutations: int = 1000,
     seed: int = 42,
-    output_dir: Optional[Path] = None,
+    output_dir: Path | None = None,
     use_pca: bool = False,
     continuous_target: bool = False,
-    dose_labels: Optional[np.ndarray] = None,
-    target_name: Optional[str] = None,
+    dose_labels: np.ndarray | None = None,
+    target_name: str | None = None,
+    workers: int = 1,
 ) -> dict:
-    """LOOCV regression with SVR, Ridge, and PLS + permutation test.
+    """Animal-grouped cross-validated SVR, Ridge and PLS, each with a permutation test.
 
     Parameters
     ----------
     X : ndarray, shape (n_samples, n_features)
-        Standardised feature matrix.
+        Feature matrix as loaded: neither scaled nor imputed, since both are fitted inside
+        each fold.
     y : ndarray, shape (n_samples,)
-        Target values (ordinal ints or continuous floats).
+        Target values (ordinal ints or continuous floats). Must be the same on every row
+        of an animal, since it is relabelled between animals.
     label_names : sequence of str
-        Group names (e.g. ['C', 'L', 'M', 'H']).
+        Group names (e.g. ['C', 'L', 'M', 'H']), for the plots.
     feature_names : sequence of str
         Feature names.
+    groups : sequence of str
+        The animal of each row. Folds and relabellings keep an animal's rows together.
     n_permutations : int
-        Number of label permutations for p-value (default 1000).
+        Relabellings between animals for each p-value (default 1000).
     seed : int
-        Random seed.
+        Seeds the relabellings.
     output_dir : Path, optional
         Directory for output plots.
     use_pca : bool
-        Whether to apply PCA dimensionality reduction (fit per LOOCV fold).
-        When True, model weights are mapped back to ROI space for
-        interpretation.
-    continuous_target : bool
-        If True, pass continuous_target to plot_predicted_vs_actual for
-        proper axis handling (no jitter, continuous x-axis).
-    dose_labels : ndarray, optional
-        Integer dose group per sample for plot colouring when using a
-        continuous target.
-    target_name : str, optional
-        Name of the target variable for axis labels (e.g. 'auc').
+        PCA inside each fold, keeping 95% of the variance; ROI weights from one fit on
+        every row.
+    continuous_target, dose_labels, target_name
+        Plot options: a continuous x-axis, the group of each row for colour, the axis label.
+    workers : int
+        Parallel jobs for the permutation null.
 
     Returns
     -------
     dict with keys per regressor ('svr', 'ridge', 'pls'):
-        r_squared : float
-        mae : float
-        spearman_rho : float
-        permutation_p_value : float — p-value for R² exceeding null
-        null_distribution : ndarray — null R² values
-        y_pred : ndarray — LOOCV predictions
-        roi_weights : ndarray (only when use_pca=True)
-        pca_n_components : int (only when use_pca=True)
-        top_features : list (only when use_pca=True)
+        r_squared, mae, spearman_rho : float
+        permutation_p_value : float -- for R² exceeding the null
+        null_distribution : ndarray -- R² under relabelling between animals
+        y_pred : ndarray -- cross-validated predictions
+        scores : dict -- the harness's scores (n_animals, n_splits, ...)
+        roi_weights, top_features, pca_n_components (only when use_pca=True)
     """
+    from neurofaune.analysis.decoding.harness import DecodeSettings, evaluate, make_pipeline
+
     if output_dir is not None:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-    rng = np.random.default_rng(seed)
-    y_float = y.astype(float)
-
-    # Determine PCA dimensionality if requested
-    n_pca = None
-    pca_folds = None
-    if use_pca:
-        n_pca = _determine_n_pca(X)
-        n_pca = min(n_pca, X.shape[0] - 1, X.shape[1])
-        logger.info("PCA reduction: %d features -> %d components (95%% variance)",
-                     X.shape[1], n_pca)
-        # Pre-compute PCA transforms for all LOOCV folds (unsupervised,
-        # invariant to label permutations)
-        logger.info("Pre-computing PCA for %d LOOCV folds...", X.shape[0])
-        pca_folds = _precompute_pca_folds(X, n_pca)
-
-    # Determine PLS n_components (min of n_samples-1, n_features, n_classes-1)
-    n_classes = len(np.unique(y))
-    n_feat_for_pls = n_pca if n_pca is not None else X.shape[1]
-    pls_components = min(n_classes - 1, n_feat_for_pls, X.shape[0] - 1)
-    pls_components = max(pls_components, 1)
-
+    y_float = np.asarray(y, dtype=float)
+    frame = pd.DataFrame(np.asarray(X, dtype=float), columns=list(feature_names))
+    target = pd.Series(y_float, index=frame.index)
+    animals = pd.Series(np.asarray(groups), index=frame.index)
+    settings = DecodeSettings(
+        cv_folds="loo",
+        pca_components=PCA_VARIANCE if use_pca else None,
+        permutations=int(n_permutations),
+        workers=int(workers),
+        seed=int(seed),
+    )
+    # PLS asks for one component fewer than the target has values (n_classes - 1 for an
+    # ordinal dose); FoldPLS caps it at what each fold has.
     regressors = {
         "svr": SVR(kernel="linear", C=1.0),
         "ridge": Ridge(alpha=1.0),
-        "pls": PLSRegression(n_components=pls_components),
+        "pls": FoldPLS(n_components=max(1, len(np.unique(y_float)) - 1)),
     }
 
     results = {}
     for reg_name, reg in regressors.items():
-        logger.info("Running LOOCV regression for %s...", reg_name)
-
-        # Observed metrics
-        if pca_folds is not None:
-            r2, mae, rho, y_pred = _loocv_regression_precomputed(reg, y_float, pca_folds)
-        else:
-            r2, mae, rho, y_pred = _loocv_regression(reg, X, y_float)
-
-        logger.info(
-            "  %s: R²=%.3f, MAE=%.3f, ρ=%.3f",
-            reg_name, r2, mae, rho,
+        logger.info("Running %s, one animal out (%d animals, %d rows)...",
+                    reg_name, animals.nunique(), len(frame))
+        scores, predictions, null = evaluate(
+            frame, target, animals, settings, "regression", estimator=reg, return_null=True,
         )
-
-        # Permutation test on R² (reuse pre-computed PCA folds)
-        null_r2 = np.empty(n_permutations)
-        for i in range(n_permutations):
-            y_perm = rng.permutation(y_float)
-            try:
-                if pca_folds is not None:
-                    null_r2[i], _, _, _ = _loocv_regression_precomputed(reg, y_perm, pca_folds)
-                else:
-                    null_r2[i], _, _, _ = _loocv_regression(reg, X, y_perm)
-            except (ValueError, np.linalg.LinAlgError):
-                # PLS can hit numerical singularities on degenerate permutations
-                null_r2[i] = np.nan
-
-        valid_null = null_r2[~np.isnan(null_r2)]
-        perm_p = float((np.sum(valid_null >= r2) + 1) / (len(valid_null) + 1))
-        logger.info("  Permutation p-value (R²): %.4f (n=%d)", perm_p, n_permutations)
+        y_pred = predictions["y_pred"].to_numpy(dtype=float)
+        r2, mae, rho, _ = _compute_regression_metrics(y_float, y_pred)
+        perm_p = float(scores["p_permutation"])
+        logger.info("  %s: R²=%.3f, MAE=%.3f, ρ=%.3f, p=%.4f (%d relabellings)",
+                    reg_name, r2, mae, rho, perm_p, len(null))
 
         results[reg_name] = {
             "r_squared": r2,
             "mae": mae,
             "spearman_rho": rho,
             "permutation_p_value": perm_p,
-            "null_distribution": null_r2,
+            "null_distribution": null,
             "y_pred": y_pred,
+            "scores": scores,
         }
 
-        # Weight inversion: fit PCA + regressor on full data for interpretation
         if use_pca:
-            pca_interp = PCA(n_components=n_pca).fit(X)
-            X_pca = pca_interp.transform(X)
-            reg_full = clone(reg).fit(X_pca, y_float)
-            weights = _extract_roi_weights(reg_full, pca_interp, reg_name, feature_names)
+            pipe = make_pipeline(settings, len(frame), "regression", estimator=reg,
+                                 n_features=frame.shape[1])
+            pipe.fit(frame.values, y_float)
+            weights = _extract_roi_weights(pipe, list(feature_names))
             results[reg_name]["roi_weights"] = weights["roi_weights"]
             results[reg_name]["top_features"] = weights["top_features"]
-            results[reg_name]["pca_n_components"] = n_pca
+            results[reg_name]["pca_n_components"] = int(pipe.named_steps["pca"].n_components_)
 
-        # Plots
         if output_dir is not None:
             plot_predicted_vs_actual(
                 y_float, y_pred, label_names,
@@ -308,14 +208,26 @@ def run_regression(
                 dose_labels=dose_labels,
                 target_name=target_name,
             )
-            plot_permutation_distribution(
-                null_r2, r2, perm_p,
-                title=f"{reg_name.upper()} Permutation Test",
-                xlabel="LOOCV R²",
-                out_path=output_dir / f"{reg_name}_permutation.png",
-            )
+            if len(null):
+                plot_permutation_distribution(
+                    null, r2, perm_p,
+                    title=f"{reg_name.upper()} Permutation Test (target moved between animals)",
+                    xlabel="Cross-validated R²",
+                    out_path=output_dir / f"{reg_name}_permutation.png",
+                )
 
     return results
+
+
+def _target_varies_within_animal(y: np.ndarray, animals: np.ndarray) -> str | None:
+    """Why ``y`` cannot be relabelled between animals (it differs within one), else None."""
+    spread = pd.Series(np.asarray(y, dtype=float)).groupby(np.asarray(animals)).nunique()
+    varying = spread[spread > 1]
+    if varying.empty:
+        return None
+    return (f"the target differs between rows of {len(varying)} of {len(spread)} animals "
+            f"(e.g. {varying.index[0]}), so it cannot be permuted between animals; run one "
+            "cohort at a time (cohort=)")
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +262,7 @@ def _resolve_regression_paths(
     cfg_output = None
 
     if config_path is not None:
-        from neurofaune.config import load_config, get_config_value
+        from neurofaune.config import get_config_value, load_config
 
         config = load_config(Path(config_path))
         cfg_roi = get_config_value(config, "paths.network.roi")
@@ -397,6 +309,7 @@ class RegressionAnalysis:
         atlas_labels: Path | None = None,
         target: str = "dose",
         force: bool = False,
+        modality: str | None = None,
     ):
         self.roi_dir = Path(roi_dir)
         self.output_dir = Path(output_dir)
@@ -405,6 +318,8 @@ class RegressionAnalysis:
         self.atlas_labels = atlas_labels
         self.target = target
         self.force = force
+        # For the results folder's id; found from the metric (FA -> dwi) when not given.
+        self.modality = modality
 
     @classmethod
     def prepare(
@@ -417,6 +332,7 @@ class RegressionAnalysis:
         atlas_labels: Path | None = None,
         target: str = "dose",
         force: bool = False,
+        modality: str | None = None,
     ) -> "RegressionAnalysis":
         """Prepare a regression analysis.
 
@@ -438,6 +354,9 @@ class RegressionAnalysis:
             name from the wide CSV.
         force : bool
             If True, delete existing results before running.
+        modality : str, optional
+            The modality of the metric, for the results folder (default: Lumière's
+            measure vocabulary, e.g. FA -> dwi).
         """
         resolved_roi, resolved_output = _resolve_regression_paths(
             config_path, roi_dir, output_dir
@@ -456,6 +375,7 @@ class RegressionAnalysis:
             atlas_labels=atlas_labels,
             target=target,
             force=force,
+            modality=modality,
         )
 
     # ------------------------------------------------------------------
@@ -517,8 +437,15 @@ class RegressionAnalysis:
         feature_set: str = "all",
         n_permutations: int = 1000,
         seed: int = 42,
+        workers: int = 1,
     ) -> dict:
         """Run regression pipeline for one metric/cohort/feature_set combo.
+
+        The regressors run on the decoding harness, so a table in which animals have
+        several rows (cohorts pooled) is scored with each animal's rows kept together. A
+        target that differs between an animal's rows (session-matched AUC) cannot be
+        relabelled between animals: such a run is refused (``status: refused``) and
+        writes nothing.
 
         Parameters
         ----------
@@ -530,6 +457,8 @@ class RegressionAnalysis:
             Number of permutations for the regression test.
         seed : int
             Random seed.
+        workers : int
+            Parallel jobs for the permutation nulls.
 
         Returns
         -------
@@ -538,10 +467,9 @@ class RegressionAnalysis:
         """
         import json
 
-        from neurofaune.network.classification.data_prep import (
-            RepeatedAnimalError,
-            prepare_regression_data,
-        )
+        from neurofaune.analysis.stats.readout_results import now
+        from neurofaune.network.classification.data_prep import prepare_regression_data
+        from neurofaune.network.model_results import regression_rows, write_model_results
 
         cohort_label = cohort or "pooled"
         combo_dir = self._result_dir(cohort, feature_set)
@@ -555,6 +483,7 @@ class RegressionAnalysis:
 
         # Phase 1: Data preparation
         logger.info("[Phase 1] Preparing data...")
+        started = now()
         try:
             data = prepare_regression_data(
                 wide_csv=wide_csv,
@@ -563,18 +492,19 @@ class RegressionAnalysis:
                 exclusion_csv=self.exclusion_csv,
                 target=self.target,
             )
-        except RepeatedAnimalError as exc:
-            logger.error(
-                "Refusing %s/%s/%s: %s",
-                self.metric, cohort_label, feature_set, exc,
-            )
-            return {"status": "refused", "reason": str(exc)}
         except ValueError as exc:
             logger.warning(
                 "Skipping %s/%s/%s: %s",
                 self.metric, cohort_label, feature_set, exc,
             )
             return {"status": "skipped", "reason": str(exc)}
+
+        animals = data["sample_info"]["subject"].to_numpy()
+        refusal = _target_varies_within_animal(data["y"], animals)
+        if refusal is not None:
+            logger.error("Refusing %s/%s/%s: %s", self.metric, cohort_label, feature_set,
+                         refusal)
+            return {"status": "refused", "reason": refusal}
 
         # After the load, so --force does not delete results of a run it refuses.
         self._check_or_clear(cohort, feature_set)
@@ -603,6 +533,7 @@ class RegressionAnalysis:
             "target": self.target,
             "target_name": target_name,
             "n_samples": n_samples,
+            "n_animals": int(len(set(animals))),
             "n_features": n_features,
             "label_names": label_names,
             "group_sizes": {
@@ -615,11 +546,12 @@ class RegressionAnalysis:
         # Phase 2: Regression
         use_pca = feature_set == "all"
         logger.info(
-            "[Phase 2] Regression (LOOCV %s + permutation)...", target_name
+            "[Phase 2] Regression (one animal out, %s + permutation)...", target_name
         )
         reg_dir = combo_dir / "regression"
         reg_results = run_regression(
-            X, y, label_names, feature_names,
+            data["X_raw"], y, label_names, feature_names,
+            groups=animals,
             n_permutations=n_permutations,
             seed=seed,
             output_dir=reg_dir,
@@ -627,6 +559,7 @@ class RegressionAnalysis:
             continuous_target=continuous,
             dose_labels=dose_labels,
             target_name=target_name if continuous else None,
+            workers=workers,
         )
 
         # Serialise regression results
@@ -657,11 +590,11 @@ class RegressionAnalysis:
             # Territory-grouped weight plot
             if "roi_weights" in result and self.atlas_labels is not None:
                 try:
-                    from neurofaune.network.covnet.pipeline import (
-                        build_territory_mapping,
-                    )
                     from neurofaune.network.classification.visualization import (
                         plot_territory_weights,
+                    )
+                    from neurofaune.network.covnet.pipeline import (
+                        build_territory_mapping,
                     )
 
                     roi_to_territory = build_territory_mapping(
@@ -685,6 +618,23 @@ class RegressionAnalysis:
 
         with open(reg_dir / "regression.json", "w") as f:
             json.dump(reg_json, f, indent=2)
+
+        group_animals = (data["sample_info"].assign(group=[label_names[i] for i in dose_labels])
+                         .drop_duplicates("subject")["group"].value_counts().to_dict())
+        write_model_results(
+            reg_dir,
+            regression_rows(reg_results, self.metric, f"{target_name} from {self.metric}",
+                            target_name, use_pca),
+            kind="regression",
+            name=[self.metric, cohort_label, feature_set]
+            + ([self.target] if self.target != "dose" else []),
+            metric=self.metric,
+            title=(f"{self.metric} ROI regression on {target_name}: {cohort_label}, "
+                   f"{feature_set} features"),
+            n_groups=group_animals,
+            modality=self.modality,
+            started=started,
+        )
 
         # Save per-combo summary
         combo_dir.mkdir(parents=True, exist_ok=True)
@@ -756,7 +706,7 @@ class RegressionAnalysis:
         if "all" in feature_sets:
             lines.append("- all: All individual L/R ROIs (~234 features)")
             lines.append(
-                "  PCA reduction to 95% variance inside each LOOCV fold"
+                "  PCA keeping 95% of the variance, fitted inside each fold"
             )
             lines.append(
                 "  Model weights mapped back to ROI space for interpretation"
@@ -768,20 +718,21 @@ class RegressionAnalysis:
             "-------------------",
             "1. Linear SVR (C=1.0)",
             "   - Support Vector Regression with linear kernel",
-            "   - Leave-one-out cross-validation",
+            "   - One animal out (decoding harness)",
             "",
             "2. Ridge Regression (alpha=1.0)",
             "   - L2-regularised linear regression",
-            "   - Leave-one-out cross-validation",
+            "   - One animal out (decoding harness)",
             "",
             "3. PLS Regression",
-            "   - Partial Least Squares (n_components = min(n_classes-1, n_features, n-1))",
-            "   - Leave-one-out cross-validation",
+            "   - Partial Least Squares (n_components = distinct target values - 1, capped",
+            "     at the features and rows of each training fold)",
+            "   - One animal out (decoding harness)",
             "",
             "PERMUTATION TESTING",
             "-------------------",
-            f"- {n_permutations} label shuffles per regressor",
-            "- Null distribution of LOOCV R²",
+            f"- {n_permutations} relabellings between animals per regressor",
+            "- Null distribution of cross-validated R²",
             "- Empirical p-value: (n_null >= observed + 1) / (n_perm + 1)",
             "",
             "METRICS REPORTED",
@@ -793,8 +744,7 @@ class RegressionAnalysis:
             "",
             "PREPROCESSING",
             "-------------",
-            "- Z-score standardisation (StandardScaler)",
-            "- Median imputation for remaining NaN values",
+            "- Z-score standardisation and median imputation, fitted inside each fold",
             "- ROIs with >20% zeros or all-NaN excluded",
             "",
             "PARAMETERS",

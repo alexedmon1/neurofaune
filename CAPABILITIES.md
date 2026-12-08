@@ -60,7 +60,7 @@ _Generated from the code by `neurofaune capabilities` (v0.12.0a0)._ Do not edit 
 
 | function | module | summary | config keys |
 |---|---|---|---|
-| `run_classification` | `neurofaune.network.classification.classifiers` | LOOCV classification with linear SVM + permutation test. | — |
+| `run_classification` | `neurofaune.network.classification.classifiers` | Animal-grouped cross-validated linear SVM over every group, with a permutation test. | — |
 | `run_lda` | `neurofaune.network.classification.lda` | Run LDA and save diagnostic plots. | — |
 | `run_manova` | `neurofaune.network.classification.omnibus` | Parametric MANOVA (optional, requires statsmodels). | — |
 | `run_permanova` | `neurofaune.network.classification.omnibus` | PERMANOVA (Permutational Multivariate Analysis of Variance). | — |
@@ -85,7 +85,7 @@ _Generated from the code by `neurofaune capabilities` (v0.12.0a0)._ Do not edit 
 | `compute_region_volumes` | `neurofaune.network.morphometry` | Per-region volumes, unweighted and (when posteriors are given) per tissue. | — |
 | `compute_structure_volumes` | `neurofaune.network.morphometry` | Composite-structure volumes, one row per (structure, tissue). | — |
 | `compute_subject_morphometry` | `neurofaune.network.morphometry` | All morphometry tables for one subject-session. | — |
-| `run_regression` | `neurofaune.network.regression` | LOOCV regression with SVR, Ridge, and PLS + permutation test. | — |
+| `run_regression` | `neurofaune.network.regression` | Animal-grouped cross-validated SVR, Ridge and PLS, each with a permutation test. | — |
 | `compute_territory_means` | `neurofaune.network.roi_extraction` | Aggregate region means into territory-level means, weighted by voxel count. | — |
 | `extract_all_subjects` | `neurofaune.network.roi_extraction` | Extract ROI means for all subjects, one DataFrame per metric. | — |
 | `extract_roi_means` | `neurofaune.network.roi_extraction` | Compute mean metric value within each labeled ROI, over COVERED voxels only. | — |

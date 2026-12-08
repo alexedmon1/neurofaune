@@ -239,6 +239,52 @@ def test_three_groups_are_refused():
         evaluate(X, y, groups, FAST)
 
 
+def _three_groups(n_animals=18, seed=0, shift=3.0):
+    rng = np.random.default_rng(seed)
+    animals = [f"sub-{i:02d}" for i in range(n_animals)]
+    y = pd.Series([("a", "b", "c")[i % 3] for i in range(n_animals)], index=animals)
+    X = pd.DataFrame(rng.normal(size=(n_animals, 5)), index=animals)
+    X.loc[y == "b", 0] += shift
+    X.loc[y == "c", 1] += shift
+    return X, y, pd.Series(animals, index=animals)
+
+
+def test_three_groups_are_scored_when_asked():
+    X, y, groups = _three_groups()
+    settings = DecodeSettings(pca_components=None, permutations=30, workers=1)
+    scores, predictions, null = evaluate(X, y, groups, settings, multiclass=True,
+                                         classes=["c", "b", "a"], return_null=True)
+    assert scores["classes"] == "c,b,a" and scores["chance"] == pytest.approx(1 / 3)
+    assert scores["class_balance"] == "c:6; b:6; a:6"
+    assert scores["balanced_accuracy"] > 0.7 and scores["p_permutation"] < 0.05
+    assert abs(scores["null_mean"] - 1 / 3) < 0.15 and len(null) == 30
+    assert set(predictions["y_pred"]) <= {"a", "b", "c"}
+    assert 0.5 < scores["roc_auc"] <= 1.0
+
+
+def test_multiclass_with_two_groups_is_the_two_group_decoder():
+    X, y, groups = _separable()
+    settings = DecodeSettings(pca_components=None, permutations=10, workers=1)
+    assert evaluate(X, y, groups, settings, multiclass=True)[0] == evaluate(X, y, groups, settings)[0]
+
+
+def test_a_variance_share_is_left_to_each_folds_pca():
+    steps = dict(make_pipeline(DecodeSettings(pca_components=0.95), 9, n_features=5).steps)
+    assert steps["pca"].n_components == 0.95
+
+
+def test_the_seed_moves_the_null_and_zero_is_the_old_default():
+    X, y, groups = _separable()
+    base = DecodeSettings(pca_components=None, permutations=20, workers=1)
+    _, _, default = evaluate(X, y, groups, base, return_null=True)
+    _, _, zero = evaluate(X, y, groups, DecodeSettings(pca_components=None, permutations=20,
+                                                       workers=1, seed=0), return_null=True)
+    _, _, other = evaluate(X, y, groups, DecodeSettings(pca_components=None, permutations=20,
+                                                        workers=1, seed=7), return_null=True)
+    np.testing.assert_array_equal(default, zero)
+    assert not np.array_equal(default, other)
+
+
 def test_regression_scores_r2():
     X, _, groups = _separable()
     y = pd.Series(X[0].values * 2.0, index=X.index)
