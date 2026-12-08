@@ -36,11 +36,12 @@ class RepeatedAnimalError(ValueError):
 def check_independent_animals(sample_info: pd.DataFrame, analysis: str) -> None:
     """Refuse a table in which any animal has more than one row.
 
-    Classification and regression here cross-validate with LeaveOneOut, so an
-    animal's other sessions stay in training when one is tested, and PERMANOVA
-    and MCCA permute rows as though each were its own animal. Both overstate the
-    result. Called on the rows that will actually be analysed, after every
-    filter, so one session per animal passes however it was arrived at.
+    PERMANOVA, MANOVA and MCCA permute rows as though each were its own animal,
+    which overstates the result when an animal has several rows. (The SVM and the
+    regressors no longer need this: they run on the decoding harness, which keeps
+    an animal's rows together in folds and relabellings.) Called on the rows that
+    will actually be analysed, after every filter, so one session per animal
+    passes however it was arrived at.
 
     Raises
     ------
@@ -73,7 +74,9 @@ def _load_filter_select(
 ) -> dict:
     """Shared data loading, filtering, feature selection, and scaling.
 
-    Returns dict with: df, X, feature_names, scaler, dropped_sessions.
+    Returns dict with: df, X, X_raw, feature_names, scaler, dropped_sessions. ``X_raw``
+    is the features as loaded, before imputation and scaling, for models that fit both
+    inside their folds (the decoding harness).
     """
     # This module is dose/sex-shaped by design (it filters cohorts and targets
     # dose), so it declares those as metadata. Generalising THIS layer -- the
@@ -119,6 +122,7 @@ def _load_filter_select(
 
     # Build feature matrix
     X = df[feature_names].values.astype(np.float64)
+    X_raw = X.copy()
 
     # Median imputation for any remaining NaN values
     n_nan = np.isnan(X).sum()
@@ -138,6 +142,7 @@ def _load_filter_select(
     return {
         "df": df,
         "X": X,
+        "X_raw": X_raw,
         "feature_names": feature_names,
         "scaler": scaler,
         "dropped_sessions": dropped_sessions,
@@ -195,7 +200,8 @@ def load_classification_rows(
     Returns
     -------
     dict with keys:
-        X : ndarray, shape (n_samples, n_features)
+        X : ndarray, shape (n_samples, n_features) — imputed, and scaled if asked
+        X_raw : ndarray — the same rows as loaded, for the decoding harness
         y : ndarray, shape (n_samples,) — integer dose labels
         label_names : list[str] — ordered dose group names
         feature_names : list[str]
@@ -208,6 +214,7 @@ def load_classification_rows(
     )
     df = loaded["df"]
     X = loaded["X"]
+    X_raw = loaded["X_raw"]
     feature_names = loaded["feature_names"]
 
     # Encode dose as integer labels
@@ -220,6 +227,7 @@ def load_classification_rows(
         n_dropped = (~valid_mask).sum()
         logger.warning("Dropping %d samples with unrecognised dose labels", n_dropped)
         X = X[valid_mask]
+        X_raw = X_raw[valid_mask]
         df = df[valid_mask].copy()
         dose_col = dose_col[valid_mask]
 
@@ -243,6 +251,7 @@ def load_classification_rows(
 
     return {
         "X": X,
+        "X_raw": X_raw,
         "y": y,
         "label_names": label_names,
         "feature_names": feature_names,
@@ -283,15 +292,15 @@ def prepare_regression_data(
         - ``'dose'``: ordinal encoding (C=0, L=1, M=2, H=3)
         - ``'auc'``: session-matched AUC from ROI CSV columns
 
-    Raises
-    ------
-    RepeatedAnimalError
-        If an animal has more than one row.
+    An animal may have several rows: the regressors run on the decoding harness, which
+    keeps them together. A target that differs between an animal's rows (session-matched
+    AUC) cannot be relabelled between animals, and the harness then refuses it.
 
     Returns
     -------
     dict with keys:
-        X : ndarray, shape (n_samples, n_features)
+        X : ndarray, shape (n_samples, n_features) — imputed, and scaled if asked
+        X_raw : ndarray — the same rows as loaded, for the decoding harness
         y : ndarray, shape (n_samples,) — float target values
         feature_names : list[str]
         dose_labels : ndarray, shape (n_samples,) — int group per sample for coloring
@@ -306,6 +315,7 @@ def prepare_regression_data(
     )
     df = loaded["df"]
     X = loaded["X"]
+    X_raw = loaded["X_raw"]
     feature_names = loaded["feature_names"]
 
     # Filter to valid dose labels
@@ -317,6 +327,7 @@ def prepare_regression_data(
         n_dropped = (~valid_mask).sum()
         logger.warning("Dropping %d samples with unrecognised dose labels", n_dropped)
         X = X[valid_mask]
+        X_raw = X_raw[valid_mask]
         df = df[valid_mask].copy()
         dose_col = dose_col[valid_mask]
 
@@ -347,6 +358,7 @@ def prepare_regression_data(
             n_dropped = (~valid_auc).sum()
             logger.warning("Dropping %d samples with NaN AUC", n_dropped)
             X = X[valid_auc]
+            X_raw = X_raw[valid_auc]
             df = df[valid_auc].copy()
             dose_labels = dose_labels[valid_auc]
             auc_arr = auc_arr[valid_auc]
@@ -365,6 +377,7 @@ def prepare_regression_data(
             n_dropped = (~valid).sum()
             logger.warning("Dropping %d samples with NaN log_auc", n_dropped)
             X = X[valid]
+            X_raw = X_raw[valid]
             df = df[valid].copy()
             dose_labels = dose_labels[valid]
             log_auc_arr = log_auc_arr[valid]
@@ -378,7 +391,6 @@ def prepare_regression_data(
     if "sex" in df.columns:
         info_cols.append("sex")
     sample_info = df[info_cols].reset_index(drop=True)
-    check_independent_animals(sample_info, "Regression")
 
     logger.info(
         "Regression data: n=%d, features=%d, target=%s, y range=[%.2f, %.2f]",
@@ -387,6 +399,7 @@ def prepare_regression_data(
 
     return {
         "X": X,
+        "X_raw": X_raw,
         "y": y,
         "feature_names": feature_names,
         "dose_labels": dose_labels,

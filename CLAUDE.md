@@ -297,12 +297,19 @@ Labels come from the StudyDesign or from a design directory built here for VBM/T
 (`decoding.design_dir`), which murinet's `murinet.design` also reads, so the
 mass-univariate and multivariate analyses cannot disagree about group membership.
 
-`network/classification`, `network/regression.py` and `network/mcca.py` do not use the
-harness yet, and they cross-validate and permute by row. So their data preparation refuses a
-table in which an animal has more than one row (`RepeatedAnimalError`; `run()` returns
-`status: "refused"` and writes nothing) -- run one cohort at a time. There is no override:
-grouped cross-validation is the fix, not a flag. This covers repeated animals only;
-scaling, imputation and PCA-component choice still see all rows before CV.
+The network SVM (`network/classification/classifiers.py`) and the SVR / Ridge / PLS
+regressors (`network/regression.py`) run on the harness since 2026-12-08: one animal out,
+relabelling between animals, imputation, scaling and PCA (95% of the variance, chosen per
+fold) inside each fold, and a results folder (`network/model_results.py`). The SVM scores
+every dose group at once, so `evaluate` takes `multiclass=True` (balanced accuracy over k
+groups, chance 1/k); decoding and the searchlight stay two-class. They take pooled cohorts.
+A regression target that differs between an animal's rows (session-matched AUC) cannot be
+relabelled between animals, so that run is refused. PERMANOVA, MANOVA and MCCA are not
+cross-validated and still permute rows, so they still refuse a table in which an animal has
+more than one row (`RepeatedAnimalError`): MCCA's `run()` returns `status: "refused"` and
+writes nothing; `ClassificationAnalysis.run()` runs the SVM and records the omnibus tests
+as refused. Scores from before 2026-12-08 (row-wise LeaveOneOut, global scaling) are not
+comparable.
 
 ### The study design has no `cohort` field
 

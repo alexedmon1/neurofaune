@@ -55,7 +55,7 @@ def _resolve_classification_paths(
     cfg_output = None
 
     if config_path is not None:
-        from neurofaune.config import load_config, get_config_value
+        from neurofaune.config import get_config_value, load_config
 
         config = load_config(Path(config_path))
         cfg_roi = get_config_value(config, "paths.network.roi")
@@ -102,6 +102,7 @@ class ClassificationAnalysis:
         exclusion_csv: Path | None = None,
         atlas_labels: Path | None = None,
         target: str = "dose",
+        modality: str | None = None,
     ):
         self.roi_dir = Path(roi_dir)
         self.output_dir = Path(output_dir)
@@ -109,6 +110,8 @@ class ClassificationAnalysis:
         self.exclusion_csv = exclusion_csv
         self.atlas_labels = atlas_labels
         self.target = target
+        # For the results folder's id; found from the metric (FA -> dwi) when not given.
+        self.modality = modality
         self.force = False
 
     @classmethod
@@ -122,6 +125,7 @@ class ClassificationAnalysis:
         atlas_labels: Path | None = None,
         target: str = "dose",
         force: bool = False,
+        modality: str | None = None,
     ) -> "ClassificationAnalysis":
         """Prepare a classification analysis.
 
@@ -143,6 +147,9 @@ class ClassificationAnalysis:
             column name from the wide CSV.
         force : bool
             If True, delete existing results before running.
+        modality : str, optional
+            The modality of the metric, for the results folder (default: Lumière's
+            measure vocabulary, e.g. FA -> dwi).
         """
         resolved_roi, resolved_output = _resolve_classification_paths(
             config_path, roi_dir, output_dir
@@ -160,6 +167,7 @@ class ClassificationAnalysis:
             exclusion_csv=exclusion_csv,
             atlas_labels=atlas_labels,
             target=target,
+            modality=modality,
         )
         inst.force = force
         return inst
@@ -223,8 +231,14 @@ class ClassificationAnalysis:
         seed: int = 42,
         skip_manova: bool = False,
         skip_classification: bool = False,
+        workers: int = 1,
     ) -> dict:
         """Run full classification pipeline for one metric/cohort/feature_set.
+
+        The SVM runs on the decoding harness, so a table in which animals have several
+        rows (cohorts pooled) is classified with each animal's rows kept together.
+        PERMANOVA and MANOVA permute rows, so on such a table they are not run and the
+        summary says why (``permanova.status: refused``).
 
         This mirrors the ``run_single_analysis()`` function from the CLI
         script, but operates on state stored in ``self``.
@@ -242,23 +256,20 @@ class ClassificationAnalysis:
         skip_manova : bool
             Skip optional MANOVA test.
         skip_classification : bool
-            Skip LOOCV classification (only run PERMANOVA, PCA, LDA).
+            Skip the SVM (only run PERMANOVA, PCA, LDA).
+        workers : int
+            Parallel jobs for the SVM's permutation null.
 
         Returns
         -------
         dict
             Summary dictionary with status, metrics, and results.
         """
-        from neurofaune.network.classification.classifiers import run_classification
+        from neurofaune.analysis.stats.readout_results import now
         from neurofaune.network.classification.data_prep import (
             RepeatedAnimalError,
-            prepare_classification_data,
-        )
-        from neurofaune.network.classification.lda import run_lda
-        from neurofaune.network.classification.omnibus import run_manova, run_permanova
-        from neurofaune.network.classification.pca import run_pca
-        from neurofaune.network.classification.visualization import (
-            plot_permutation_distribution,
+            check_independent_animals,
+            load_classification_rows,
         )
 
         cohort_label = cohort or "pooled"
@@ -272,19 +283,14 @@ class ClassificationAnalysis:
 
         # Phase 1: Data preparation
         logger.info("[Phase 1] Preparing data...")
+        started = now()
         try:
-            data = prepare_classification_data(
+            data = load_classification_rows(
                 wide_csv=wide_csv,
                 feature_set=feature_set,
                 cohort_filter=cohort if cohort else None,
                 exclusion_csv=self.exclusion_csv,
             )
-        except RepeatedAnimalError as exc:
-            logger.error(
-                "Refusing %s/%s/%s: %s",
-                self.metric, cohort_label, feature_set, exc,
-            )
-            return {"status": "refused", "reason": str(exc)}
         except ValueError as exc:
             logger.warning(
                 "Skipping %s/%s/%s: %s",
@@ -298,7 +304,15 @@ class ClassificationAnalysis:
         X, y = data["X"], data["y"]
         label_names = data["label_names"]
         feature_names = data["feature_names"]
+        animals = data["sample_info"]["subject"].to_numpy()
         n_samples, n_features = X.shape
+        # PERMANOVA and MANOVA permute rows: refused when an animal has several.
+        try:
+            check_independent_animals(data["sample_info"], "PERMANOVA and MANOVA")
+            omnibus_refusal = None
+        except RepeatedAnimalError as exc:
+            omnibus_refusal = str(exc)
+            logger.warning("Not running PERMANOVA or MANOVA: %s", exc)
 
         if n_samples < 10:
             logger.warning("Too few samples (n=%d) — skipping", n_samples)
@@ -314,6 +328,7 @@ class ClassificationAnalysis:
             "cohort": cohort_label,
             "feature_set": feature_set,
             "n_samples": n_samples,
+            "n_animals": int(len(set(animals))),
             "n_features": n_features,
             "label_names": label_names,
             "group_sizes": {
@@ -323,10 +338,36 @@ class ClassificationAnalysis:
         }
 
         # Phase 2: PERMANOVA
-        logger.info("[Phase 2] PERMANOVA...")
         omnibus_dir = combo_dir / "omnibus"
-        omnibus_dir.mkdir(parents=True, exist_ok=True)
+        if omnibus_refusal is not None:
+            summary["permanova"] = {"status": "refused", "reason": omnibus_refusal}
+        else:
+            self._omnibus(X, y, label_names, feature_names, omnibus_dir, summary,
+                          n_permutations, seed, skip_manova, cohort_label, feature_set)
 
+        self._descriptive_and_svm(
+            data, X, y, label_names, feature_names, animals, combo_dir, summary,
+            n_permutations, seed, skip_classification, workers, cohort_label, feature_set,
+            started,
+        )
+
+        # Save per-combo summary
+        combo_dir.mkdir(parents=True, exist_ok=True)
+        with open(combo_dir / "summary.json", "w") as f:
+            json.dump(summary, f, indent=2, default=str)
+
+        return summary
+
+    def _omnibus(self, X, y, label_names, feature_names, omnibus_dir, summary,
+                 n_permutations, seed, skip_manova, cohort_label, feature_set):
+        """PERMANOVA (and MANOVA unless skipped) into ``omnibus_dir`` and ``summary``."""
+        from neurofaune.network.classification.omnibus import run_manova, run_permanova
+        from neurofaune.network.classification.visualization import (
+            plot_permutation_distribution,
+        )
+
+        logger.info("[Phase 2] PERMANOVA...")
+        omnibus_dir.mkdir(parents=True, exist_ok=True)
         permanova = run_permanova(
             X, y, label_names,
             n_perm=min(n_permutations * 10, 9999),
@@ -364,6 +405,16 @@ class ClassificationAnalysis:
                 with open(omnibus_dir / "manova.json", "w") as f:
                     json.dump(manova, f, indent=2)
 
+    def _descriptive_and_svm(self, data, X, y, label_names, feature_names, animals,
+                             combo_dir, summary, n_permutations, seed,
+                             skip_classification, workers, cohort_label, feature_set,
+                             started):
+        """PCA and LDA (descriptive), then the SVM on the harness and its results folder."""
+        from neurofaune.network.classification.classifiers import run_classification
+        from neurofaune.network.classification.lda import run_lda
+        from neurofaune.network.classification.pca import run_pca
+        from neurofaune.network.model_results import classification_rows, write_model_results
+
         # Phase 3: PCA
         logger.info("[Phase 3] PCA...")
         pca_dir = combo_dir / "pca"
@@ -399,14 +450,16 @@ class ClassificationAnalysis:
         # Phase 5: Classification
         use_pca = feature_set == "all"
         if not skip_classification:
-            logger.info("[Phase 5] Classification (LOOCV + permutation)...")
+            logger.info("[Phase 5] Classification (one animal out + permutation)...")
             clf_dir = combo_dir / "classification"
             clf_results = run_classification(
-                X, y, label_names, feature_names,
+                data["X_raw"], y, label_names, feature_names,
+                groups=animals,
                 n_permutations=n_permutations,
                 seed=seed,
                 output_dir=clf_dir,
                 use_pca=use_pca,
+                workers=workers,
             )
 
             # Serialise classification results
@@ -415,6 +468,7 @@ class ClassificationAnalysis:
                 clf_json[clf_name] = {
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
+                    "chance": result["chance"],
                     "permutation_p_value": result["permutation_p_value"],
                     "per_class_accuracy": result["per_class_accuracy"],
                     "confusion_matrix": result["confusion_matrix"].tolist(),
@@ -427,6 +481,7 @@ class ClassificationAnalysis:
                 summary[f"classification_{clf_name}"] = {
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
+                    "chance": result["chance"],
                     "permutation_p_value": result["permutation_p_value"],
                 }
                 if "pca_n_components" in result:
@@ -437,11 +492,11 @@ class ClassificationAnalysis:
                 # Territory-grouped weight plot
                 if "roi_weights" in result and self.atlas_labels is not None:
                     try:
-                        from neurofaune.network.covnet.pipeline import (
-                            build_territory_mapping,
-                        )
                         from neurofaune.network.classification.visualization import (
                             plot_territory_weights,
+                        )
+                        from neurofaune.network.covnet.pipeline import (
+                            build_territory_mapping,
                         )
 
                         roi_to_territory = build_territory_mapping(
@@ -465,17 +520,27 @@ class ClassificationAnalysis:
 
             with open(clf_dir / "classification.json", "w") as f:
                 json.dump(clf_json, f, indent=2)
+
+            group_animals = (data["sample_info"].assign(group=[label_names[i] for i in y])
+                             .drop_duplicates("subject")["group"].value_counts().to_dict())
+            write_model_results(
+                clf_dir,
+                classification_rows(clf_results, self.metric, " vs ".join(label_names),
+                                    use_pca),
+                kind="classification",
+                name=[self.metric, cohort_label, feature_set]
+                + ([self.target] if self.target != "dose" else []),
+                metric=self.metric,
+                title=(f"{self.metric} ROI classification of {', '.join(label_names)}: "
+                       f"{cohort_label}, {feature_set} features"),
+                n_groups=group_animals,
+                modality=self.modality,
+                started=started,
+            )
         else:
             logger.info(
                 "[Phase 5] Skipping classification (--skip-classification)"
             )
-
-        # Save per-combo summary
-        combo_dir.mkdir(parents=True, exist_ok=True)
-        with open(combo_dir / "summary.json", "w") as f:
-            json.dump(summary, f, indent=2, default=str)
-
-        return summary
 
     # ------------------------------------------------------------------
     # Design description
@@ -540,7 +605,7 @@ class ClassificationAnalysis:
         if "all" in feature_sets:
             lines.append("- all: All individual L/R ROIs (~234 features)")
             lines.append(
-                "  PCA reduction to 95% variance inside each LOOCV fold"
+                "  PCA keeping 95% of the variance, fitted inside each fold"
             )
             lines.append(
                 "  Model weights mapped back to ROI space for interpretation"
@@ -581,19 +646,22 @@ class ClassificationAnalysis:
 
         if not skip_classification:
             lines.extend([
-                "5. Classification (LOOCV + permutation test)",
-                "   - Linear SVM (C=1.0) and multinomial logistic regression",
-                "   - Leave-one-out cross-validation (standard for n < 100)",
-                f"   - Permutation test: {n_permutations} shuffles",
-                "   - Reports accuracy, balanced accuracy, confusion matrix",
+                "5. Classification (decoding harness)",
+                "   - Linear SVM (C=1.0, balanced class weights), every group at once",
+                "   - One animal out: an animal's rows are never split between train and test",
+                "   - Imputation, scaling and PCA fitted inside each fold",
+                f"   - Permutation test: {n_permutations} relabellings between animals,",
+                "     on balanced accuracy (chance = 1 / number of groups)",
+                "   - Reports balanced accuracy, accuracy, AUC, confusion matrix",
+                "   - PERMANOVA and MANOVA are not run when an animal has several rows",
                 "",
             ])
 
         lines.extend([
             "PREPROCESSING",
             "-------------",
-            "- Z-score standardisation (StandardScaler)",
-            "- Median imputation for remaining NaN values",
+            "- Z-score standardisation and median imputation: on every row for PERMANOVA,",
+            "  PCA and LDA; inside each fold for the SVM",
             "- ROIs with >20% zeros or all-NaN excluded",
             "",
             "PARAMETERS",

@@ -852,7 +852,7 @@ uv run python scripts/run_edge_regression.py \
 
 ### Classification
 
-PERMANOVA, PCA, LDA, SVM/logistic regression with LOOCV. The default `all` feature set uses all individual L/R ROIs (~234 features) with PCA dimensionality reduction (95% variance, fit inside each LOOCV fold to avoid data leakage). Model weights are mapped back to ROI space via weight inversion (`coef_ @ pca.components_`) and visualized grouped by atlas territory.
+PERMANOVA, PCA, LDA, and a linear SVM over every dose group on the decoding harness: one animal out, labels permuted between animals, balanced accuracy against chance (1 / number of groups), and imputation, scaling and PCA fitted inside each fold. The default `all` feature set uses all individual L/R ROIs (~234 features) with PCA keeping 95% of the variance in each training fold. Model weights are mapped back to ROI space via weight inversion (`coef_ @ pca.components_`, one fit on every row, display only) and visualized grouped by atlas territory. Each run also writes a results folder (`tests.csv`, `analysis.json`) in its `classification/` directory. Pooled cohorts are accepted by the SVM; PERMANOVA and MANOVA permute rows, so on a pooled table they are not run and the summary says why.
 
 ```bash
 uv run python scripts/run_classification_analysis.py \
@@ -868,7 +868,7 @@ Feature sets: `all` (default, all L/R ROIs + PCA), `bilateral` (bilateral-averag
 
 ### Regression
 
-Dose-response regression with SVR, Ridge, and PLS. Same PCA-in-LOOCV pattern and weight inversion as classification. Supports both ordinal dose groups (`--target dose`, default) and continuous pharmacokinetic exposure (`--target auc`) as the target variable. AUC values are session-matched from the ROI wide CSVs.
+Dose-response regression with SVR, Ridge, and PLS, on the decoding harness like classification (one animal out, target permuted between animals, in-fold PCA, weight inversion, a results folder in `regression/`). Supports both ordinal dose groups (`--target dose`, default) and continuous pharmacokinetic exposure (`--target auc`) as the target variable. AUC values are session-matched from the ROI wide CSVs, so they differ between an animal's sessions: run one cohort at a time (a pooled AUC run is refused).
 
 ```bash
 # Ordinal dose-response (default)
