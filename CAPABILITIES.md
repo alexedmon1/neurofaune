@@ -4,7 +4,7 @@ _Generated from the code by `neurofaune capabilities` (v0.12.0a0)._ Do not edit 
 
 **CLI subcommands:** `bids`, `capabilities`, `check-deps`, `check-paths`, `config`, `gallery`, `mrs`, `results`
 
-**Entry points:** 202 across 10 stages.
+**Entry points:** 205 across 10 stages.
 
 
 ## analysis
@@ -50,6 +50,7 @@ _Generated from the code by `neurofaune capabilities` (v0.12.0a0)._ Do not edit 
 | `extract_modality_slices` | `neurofaune.atlas.slice_extraction` | Extract slices for a specific modality based on configuration. | — |
 | `extract_slices` | `neurofaune.atlas.slice_extraction` | Extract contiguous slices from a 3D image along specified axis. | — |
 | `fit_frame` | `neurofaune.atlas.stereotaxic` | Fit world(mm, RAS) -> stereotaxic (ML, AP, DV) as an affine map. | — |
+| `fit_subject_skull_frame` | `neurofaune.atlas.stereotaxic` | Rigid skull frame (ML, AP, up; mm from bregma) in a subject's world, through its atlas registration. | — |
 | `register_subject_to_hub` | `neurofaune.atlas.subject` | Register a subject T2w to the hub and bring the atlas layers and bregma into subject space. | — |
 | `build_atlas_extent_mask` | `neurofaune.atlas.tissue_priors` | Binary mask of the labelled brain, for use instead of the brain mask. | — |
 | `build_native_priors` | `neurofaune.atlas.tissue_priors` | Write ``prior_01..prior_0N`` next to each other and return the ANTs pattern. | — |
@@ -138,6 +139,8 @@ _Generated from the code by `neurofaune capabilities` (v0.12.0a0)._ Do not edit 
 
 | function | module | summary | config keys |
 |---|---|---|---|
+| `compute_skull_electrodes` | `neurofaune.preprocess.workflows.anat_atlas` | Place an electrode layout (skull mm from bregma) on the subject's outer skull. | `bids.voxel_scale` |
+| `propagate_skull_frame` | `neurofaune.preprocess.workflows.anat_atlas` | Bregma and a rigid skull frame (ML, AP, up; mm from bregma) in the subject's T2w space. | `atlas.stereotaxic_frame`, `bids.voxel_scale` |
 | `register_anat_to_atlas_template` | `neurofaune.preprocess.workflows.anat_atlas` | SyN-register the preproc (skull-stripped) T2w to the atlas template. | `atlas.study_space.brain_mask` |
 | `register_refinement_seed` | `neurofaune.preprocess.workflows.anat_mask_refinement` | First-pass stripped T2w -> SIGMA SyN, written as `T2w_to_SIGMA_seed_*`. | — |
 | `run_brain_mask_refinement` | `neurofaune.preprocess.workflows.anat_mask_refinement` | Refine one session's T2w brain mask per `anatomical.skull_strip.refine`. | `atlas.study_space.brain_mask`, `atlas.study_space.template_masked` |
